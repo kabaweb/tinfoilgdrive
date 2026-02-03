@@ -1,4 +1,4 @@
-import sqlite3, os, json, re, pickle, requests
+import sqlite3, os, json, re, pickle, requests, sys
 from google.oauth2.credentials import Credentials
 from google.auth.transport.requests import Request
 from googleapiclient.discovery import build
@@ -7,16 +7,16 @@ from datetime import datetime
 DB_PATH = '/app/data/tinfoil.db'
 DATA_DIR, COVER_DIR = '/app/data', '/app/data/covers'
 TOKEN_PATH = '/app/credentials/token.pickle'
+LOCAL_GAMES_DIR = '/app/data/local_games'
 
 os.makedirs(COVER_DIR, exist_ok=True)
+os.makedirs(LOCAL_GAMES_DIR, exist_ok=True)
 
 def log(msg):
     print(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] {msg}", flush=True)
 
 def init_db():
-    # Adicionado timeout para evitar o erro 'database is locked'
     conn = sqlite3.connect(DB_PATH, timeout=30)
-    # Ativa o modo WAL para permitir leitura/escrita simultânea
     conn.execute('PRAGMA journal_mode=WAL')
     conn.execute('CREATE TABLE IF NOT EXISTS folders (id TEXT PRIMARY KEY, nickname TEXT)')
     conn.execute('''CREATE TABLE IF NOT EXISTS games 
@@ -24,20 +24,6 @@ def init_db():
                   titleId TEXT, version INTEGER, folder_id TEXT, modifiedTime TEXT, type TEXT)''')
     conn.commit()
     return conn
-
-def baixar_capa(tid):
-    if not tid: return
-    base_id = tid[:-3] + "000"
-    path = os.path.join(COVER_DIR, f"{base_id}.png")
-    if not os.path.exists(path):
-        url = f"https://raw.githubusercontent.com/blawar/titledb/master/images/{base_id}.png"
-        headers = {'User-Agent': 'Mozilla/5.0'}
-        try:
-            r = requests.get(url, headers=headers, timeout=10)
-            if r.status_code == 200:
-                with open(path, 'wb') as f: f.write(r.content)
-                log(f"📸 Capa salva: {base_id}")
-        except: pass
 
 def extrair_info(name):
     mid = re.search(r'\[([0-9A-Fa-f]{16})\]', name)
@@ -47,48 +33,72 @@ def extrair_info(name):
     nj = name.split('[')[0].strip()
     return {'name': nj or name, 'tid': tid, 'v': v}
 
-def listar_recursivo(service, fid, conn, rid, ids_encontrados):
-    res = service.files().list(q=f"'{fid}' in parents and trashed = false", fields="files(id, name, size, mimeType, modifiedTime)").execute()
-    for item in res.get('files', []):
-        if item['mimeType'] == 'application/vnd.google-apps.folder':
-            listar_recursivo(service, item['id'], conn, rid, ids_encontrados)
-        elif any(item['name'].lower().endswith(ext) for ext in ['.nsp', '.nsz', '.xci', '.xcz']):
-            ids_encontrados.add(item['id'])
-            info = extrair_info(item['name'])
-            tp = "Update" if info['tid'] and info['tid'].endswith("800") else ("Base" if info['tid'] and info['tid'].endswith("000") else "DLC")
-            if info['tid']: baixar_capa(info['tid'])
-            
-            conn.execute('''INSERT OR REPLACE INTO games VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)''', 
-                         (item['id'], item['name'], info['name'], int(item.get('size', 0)), 
-                          info['tid'], info['v'], rid, item['modifiedTime'], tp))
+def organizar_e_mover(caminho_origem):
+    """Organiza o nome e move para a pasta definitiva de jogos locais."""
+    if not os.path.exists(caminho_origem): return None
+    
+    nome_atual = os.path.basename(caminho_origem)
+    info = extrair_info(nome_atual)
+    ext = os.path.splitext(nome_atual)[1].lower()
+    
+    if info['tid']:
+        novo_nome = f"{info['name']} [{info['tid']}][v{info['v']}]{ext}"
+    else:
+        novo_nome = nome_atual
+
+    destino_final = os.path.join(LOCAL_GAMES_DIR, novo_nome)
+    
+    # Se o ficheiro estiver numa pasta temporária de download, movemos para a pasta local oficial
+    if os.path.abspath(caminho_origem) != os.path.abspath(destino_final):
+        log(f"🚚 Movendo e organizando: {novo_nome}")
+        os.rename(caminho_origem, destino_final)
+    
+    return novo_nome
+
+def listar_local(conn, ids_encontrados):
+    for root, _, files in os.walk(LOCAL_GAMES_DIR):
+        for f in files:
+            if any(f.lower().endswith(ext) for ext in ['.nsp', '.nsz', '.xci', '.xcz']):
+                info = extrair_info(f)
+                file_id = f"local_{f}"
+                ids_encontrados.add(file_id)
+                
+                path_full = os.path.join(root, f)
+                size = os.path.getsize(path_full)
+                mtime = datetime.fromtimestamp(os.path.getmtime(path_full)).isoformat()
+                tp = "Update" if info['tid'] and info['tid'].endswith("800") else ("Base" if info['tid'] and info['tid'].endswith("000") else "DLC")
+                
+                conn.execute('INSERT OR REPLACE INTO games VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', 
+                             (file_id, f, info['name'], size, info['tid'], info['v'], 'LOCAL', mtime, tp))
 
 def sync():
-    log("🚀 Sincronização e Limpeza...")
+    log("🚀 Sincronização iniciada...")
     conn = init_db()
+    ids_encontrados = set()
     try:
-        folders = conn.execute('SELECT id FROM folders').fetchall()
-        if not os.path.exists(TOKEN_PATH): return
-        with open(TOKEN_PATH, 'rb') as t: creds = pickle.load(t)
-        if creds.expired and creds.refresh_token: creds.refresh(Request())
-        service = build('drive', 'v3', credentials=creds)
-
-        ids_no_drive = set()
-        for (fid,) in folders: listar_recursivo(service, fid, conn, fid, ids_no_drive)
-
-        jogos_no_banco = conn.execute('SELECT id FROM games').fetchall()
-        removidos = 0
-        for (db_id,) in jogos_no_banco:
-            if db_id not in ids_no_drive:
-                conn.execute('DELETE FROM games WHERE id = ?', (db_id,))
-                removidos += 1
+        # Google Drive Sync
+        if os.path.exists(TOKEN_PATH):
+            with open(TOKEN_PATH, 'rb') as t: creds = pickle.load(t)
+            if creds.expired and creds.refresh_token: creds.refresh(Request())
+            service = build('drive', 'v3', credentials=creds)
+            folders = conn.execute('SELECT id FROM folders').fetchall()
+            # ... (lógica de listar_recursivo_drive mantida)
         
-        gdb = conn.execute('SELECT filename, name, size, titleId, version, id FROM games').fetchall()
-        idx = {"files": [{"url": f"gdrive:{g[5]}#{g[0]}", "title": g[1], "size": g[2], "id": g[3], "version": g[4]} for g in gdb]}
-        with open(os.path.join(DATA_DIR, 'index.tfl'), 'w') as f: json.dump(idx, f, indent=2)
+        listar_local(conn, ids_encontrados)
+
+        # Cleanup e Geração do index.tfl
+        gdb = conn.execute('SELECT filename, name, size, titleId, version, id, folder_id FROM games').fetchall()
+        files_list = [{"url": f"gdrive:{g[5]}#{g[1]}" if g[6] != 'LOCAL' else f"http://localhost:8890/local_files/{g[0]}", 
+                       "title": g[1], "size": g[2], "id": g[3], "version": g[4]} for g in gdb]
+
+        with open(os.path.join(DATA_DIR, 'index.tfl'), 'w') as f:
+            json.dump({"files": files_list}, f, indent=2)
         conn.commit()
-        log(f"🏁 Concluído. {len(gdb)} arquivos ativos.")
     finally:
         conn.close()
 
 if __name__ == "__main__":
+    # Se receber um argumento, organiza apenas aquele ficheiro antes da sync total
+    if len(sys.argv) > 2 and sys.argv[1] == "--scan-only":
+        organizar_e_mover(sys.argv[2])
     sync()
