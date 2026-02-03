@@ -1,4 +1,7 @@
 #!/bin/bash
+# Remove caracteres ocultos do Windows se o dos2unix falhar no Docker
+sed -i 's/\r$//' /app/start.sh
+
 set -e
 
 echo "=========================================="
@@ -10,47 +13,33 @@ UPDATE_INTERVAL=${UPDATE_INTERVAL:-60}
 DATA_DIR="/app/data"
 LOG_DIR="/app/logs"
 
-# Cria diretórios
+# Cria diretórios necessários
 mkdir -p "$DATA_DIR" "$LOG_DIR"
 
-echo "📋 Configuração:"
-echo "   • Intervalo de atualização: $UPDATE_INTERVAL minutos"
-echo "   • Pasta de dados: $DATA_DIR"
-echo "   • Pasta de logs: $LOG_DIR"
-echo ""
+# Garante que o arquivo de índice existe (mesmo que vazio) para evitar 404 no servidor
+if [ ! -f "$DATA_DIR/index.tfl" ]; then
+    echo '{"files": [], "success": "Inicializando..."}' > "$DATA_DIR/index.tfl"
+fi
 
-# Função para gerar index
+# Função para gerar index usando o SQLite
 gerar_index() {
-    echo "[$(date '+%Y-%m-%d %H:%M:%S')] 🔄 Gerando index..."
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] 🔄 Sincronizando com SQLite e Google Drive..."
     python3 /app/gerar_index.py 2>&1 | tee -a "$LOG_DIR/index.log"
-
-    if [ ${PIPESTATUS[0]} -eq 0 ]; then
-        echo "[$(date '+%Y-%m-%d %H:%M:%S')] ✅ Index gerado com sucesso!"
-    else
-        echo "[$(date '+%Y-%m-%d %H:%M:%S')] ❌ Erro ao gerar index!"
-    fi
 }
 
-# Gera index inicial
-echo "📝 Gerando index inicial..."
-gerar_index
-
-# Inicia servidor em background
-echo ""
-echo "🌐 Iniciando servidor HTTP..."
+# Inicia servidor em background primeiro para a interface estar disponível
+echo "🌐 Iniciando servidor HTTP (Porta ${PORT:-8000})..."
 python3 /app/servidor.py 2>&1 | tee -a "$LOG_DIR/server.log" &
 SERVER_PID=$!
 
-echo "✅ Servidor iniciado (PID: $SERVER_PID)"
+# Gera index inicial
+gerar_index
+
+echo "✅ Sistema pronto!"
 echo "🔄 Atualização automática a cada $UPDATE_INTERVAL minutos"
-echo "=========================================="
-echo ""
 
 # Loop de atualização
 while true; do
     sleep $((UPDATE_INTERVAL * 60))
-    echo ""
-    echo "=========================================="
     gerar_index
-    echo "=========================================="
 done

@@ -1,43 +1,20 @@
-#version: '3.8'
+version: '3.8'
 
 services:
   tinfoil-index:
     build: .
     container_name: tinfoil-index
     restart: unless-stopped
-
     ports:
       - "8890:8000"
-
     volumes:
-      # Credenciais E token (agora com write)
       - ./credentials:/app/credentials:rw
-
-      # Dados
-      - tinfoil-data:/app/data
-
-      # Logs
-      - tinfoil-logs:/app/logs
-
+      - ./tinfoil-data:/app/data
     environment:
-      - GDRIVE_FOLDER_IDS=${GDRIVE_FOLDER_IDS}
-      - UPDATE_INTERVAL=${UPDATE_INTERVAL:-60}
-      - PORT=${PORT:-8000}
+      - UPDATE_INTERVAL=60
       - TZ=America/Sao_Paulo
+      - PORT=8000
+      - ADMIN_PASS=123 # Altere aqui a senha do painel /config      
 
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/status"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 10s
-
-    logging:
-      driver: "json-file"
-      options:
-        max-size: "10m"
-        max-file: "3"
-
-volumes:
-  tinfoil-data:
-  tinfoil-logs:
+#volumes:
+#  tinfoil-data:
