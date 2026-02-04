@@ -30,6 +30,7 @@ services:
       - ./transmission-config:/config
       - ./downloads:/downloads # Onde os torrents serão salvos
       - ./app/pos_download.sh:/app/pos_download.sh # Monta o script de gatilho
+      - ./watch:/watch # Adicione esta linha
     ports:
       - 9091:9091 # Interface Web
       - 51413:51413
