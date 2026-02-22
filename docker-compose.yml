@@ -1,4 +1,4 @@
-#version: '3.8'
+version: '3.8'
 
 services:
   tinfoil-index:
@@ -10,12 +10,16 @@ services:
     volumes:
       - ./credentials:/app/credentials:rw
       - ./tinfoil-data:/app/data
-      - ./downloads:/app/data/local_games # Pasta partilhada para jogos locais
+      - ./downloads:/app/data/local_games
     environment:
       - UPDATE_INTERVAL=60
       - TZ=America/Sao_Paulo
       - PORT=8000
       - ADMIN_PASS=123
+      # MUDE ISTO PARA O IP DO SEU COMPUTADOR NA REDE
+      - HOST_IP=192.168.1.99 
+    depends_on:
+      - transmission
 
   transmission:
     image: linuxserver/transmission:latest
@@ -28,11 +32,11 @@ services:
       - TR_SCRIPT_DONE_FILENAME=/app/pos_download.sh
     volumes:
       - ./transmission-config:/config
-      - ./downloads:/downloads # Onde os torrents serão salvos
-      - ./app/pos_download.sh:/app/pos_download.sh # Monta o script de gatilho
-      - ./watch:/watch # Adicione esta linha
+      - ./downloads:/downloads
+      - ./app/pos_download.sh:/app/pos_download.sh
+      - ./watch:/watch
     ports:
-      - 9091:9091 # Interface Web
-      - 51413:51413
-      - 51413:51413/udp
+      - "9091:9091"
+      - "51413:51413"
+      - "51413:51413/udp"
     restart: unless-stopped
